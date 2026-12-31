@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel by Neil</title>
+<style>
+  :root {
+    --bg: #000;
+    --green: #62f51f;
+    --green-dim: #2a6b0e;
+    --red: #ff0a0a;
+    --panel: #050a03;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--green);
+    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif; overflow: hidden; }
+  #wrap { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  canvas { flex: 1; width: 100%; min-height: 0; display: block; }
+  #bar { display: flex; align-items: center; gap: 28px; padding: 10px 22px;
+    background: var(--panel); border-top: 1px solid var(--green-dim); font-size: 22px; flex-wrap: wrap; }
+  #bar .title { font-weight: 700; font-size: 26px; margin-right: auto; }
+  #bar .title small { font-size: 15px; font-weight: 400; color: #8fd96a; margin-left: 6px; }
+  #bar .val { min-width: 170px; }
+  #bar .val b { font-weight: 600; }
+  button { font: inherit; font-size: 16px; color: var(--green); background: transparent;
+    border: 1.5px solid var(--green); border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+  button:hover { background: rgba(98,245,31,.12); }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { font-size: 15px; color: #8fd96a; min-width: 150px; }
+  #msg { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: 15px;
+    color: #ffb4b4; background: rgba(40,0,0,.85); border: 1px solid #7a1a1a; padding: 8px 14px;
+    border-radius: 6px; max-width: min(90vw, 640px); display: none; text-align: center; }
+  #banner { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); font-size: 28px;
+    font-weight: 700; letter-spacing: .08em; color: var(--green); background: rgba(5,10,3,.9);
+    border: 1.5px solid var(--green); padding: 10px 26px; border-radius: 8px; opacity: 0;
+    transition: opacity .4s; pointer-events: none; }
+  #banner.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="bar">
+    <span class="title">Sentinel <small>by Neil</small></span>
+    <span class="val">Angle: <b id="ang">--</b>°</span>
+    <span class="val">Distance: <b id="dist">--</b></span>
+    <span id="state">Out of Range</span>
+    <span id="status">Not connected</span>
+    <button id="connect">Connect Uno</button>
+    <button id="demo">Demo</button>
+    <button id="sound">Sound: On</button>
+  </div>
+  <div id="msg"></div>
+  <div id="banner">SENTINEL ONLINE</div>
+</div>
+
+<script>
+(() => {
+  const MAX_CM = 40;               // outer ring = 40 cm (same as the original interface)
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const $ = id => document.getElementById(id);
+
+  let angle = 90, distance = -1;
+  const detections = [];            // last hit per angle, stays on screen and fades
+  let W = 0, H = 0, cx = 0, cy = 0, R = 0;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    W = rect.width; H = rect.height;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cx = W / 2;
+    cy = H - 30;
+    R = Math.min(W / 2 - 50, H - 70);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+  }
+  window.addEventListener('resize', resize);
+
+  const rad = d => d * Math.PI / 180;
+  const pt = (r, a) => [cx + r * Math.cos(rad(a)), cy - r * Math.sin(rad(a))];
+
+  function drawGrid() {
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#62f51f';
+    ctx.fillStyle = '#62f51f';
+    for (let i = 1; i <= 4; i++) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * i / 4, Math.PI, 2 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - R * 1.04, cy); ctx.lineTo(cx + R * 1.04, cy);
+    ctx.stroke();
+    for (const a of [30, 60, 90, 120, 150]) {
+      const [x, y] = pt(R * 1.04, a);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+    }
+    ctx.font = '16px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    for (const a of [30, 60, 90, 120, 150]) {
+      const [x, y] = pt(R * 1.04 + 18, a);
+      ctx.fillText(a + '°', x, y + 5);
+    }
+    ctx.textAlign = 'left';
+    for (let i = 1; i <= 4; i++) {
+      ctx.fillText(i * 10 + 'cm', cx + R * i / 4 - 36, cy + 22);
+    }
+  }
+
+  function drawSweep() {
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#1efa3c';
+    const [x, y] = pt(R, angle);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+  }
+
+  function drawObject() {
+    const now = performance.now();
+    const LIFE = 3000; // ms an object stays visible
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'butt';
+    for (let a = 0; a < detections.length; a++) {
+      const h = detections[a];
+      if (!h) continue;
+      const age = now - h.t;
+      if (age > LIFE) { detections[a] = null; continue; }
+      ctx.strokeStyle = 'rgba(255,10,10,' + (1 - age / LIFE).toFixed(2) + ')';
+      const [x1, y1] = pt(R * h.d / MAX_CM, a);
+      const [x2, y2] = pt(R, a);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+  }
+
+  function frame() {
+    // slow fade = motion blur trail
+    ctx.fillStyle = 'rgba(0,0,0,0.05)';
+    ctx.fillRect(0, 0, W, H);
+    drawGrid();
+    drawSweep();
+    drawObject();
+
+    const inRange = distance > 0 && distance < MAX_CM;
+    $('ang').textContent = angle;
+    $('dist').textContent = inRange ? distance + ' cm' : '--';
+    $('state').textContent = inRange ? 'In Range' : 'Out of Range';
+    requestAnimationFrame(frame);
+  }
+
+
+  // ---------- Sound + online banner ----------
+  let audioCtx = null, soundOn = true, lastBeep = 0;
+  function initAudio() {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) {}
+  }
+  function beep() {
+    const now = performance.now();
+    if (!soundOn || !audioCtx || now - lastBeep < 350) return;
+    lastBeep = now;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.15);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.16);
+  }
+  let bannerTimer = null;
+  function showBanner() {
+    const b = $('banner');
+    b.classList.add('show');
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => b.classList.remove('show'), 2500);
+  }
+  $('sound').addEventListener('click', () => {
+    soundOn = !soundOn;
+    $('sound').textContent = 'Sound: ' + (soundOn ? 'On' : 'Off');
+    initAudio();
+  });
+
+  // ---------- Reading data from the Uno (Web Serial) ----------
+  function handleLine(line) {
+    const parts = line.trim().split(',');
+    if (parts.length !== 2) return;
+    const a = parseInt(parts[0], 10), d = parseInt(parts[1], 10);
+    if (Number.isNaN(a) || Number.isNaN(d)) return;
+    angle = a; distance = d;
+    if (d > 0 && d < MAX_CM) { detections[a] = { d, t: performance.now() }; beep(); }
+    else detections[a] = null;
+  }
+
+  let port = null, reader = null, keepReading = false;
+
+  function showMsg(text) {
+    const m = $('msg');
+    m.textContent = text; m.style.display = text ? 'block' : 'none';
+  }
+
+  async function connect() {
+    showMsg('');
+    if (!('serial' in navigator)) {
+      showMsg('This browser does not support Web Serial. Open this file in Google Chrome or Edge on a computer.');
+      return;
+    }
+    stopDemo();
+    initAudio();
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 9600 });
+    } catch (e) {
+      if (e.name === 'NotFoundError') return; // user closed the picker
+      showMsg('Could not open the port. Close the Arduino Serial Monitor and any Processing sketch, then try again.');
+      return;
+    }
+    $('status').textContent = 'Connected';
+    showBanner();
+    $('connect').textContent = 'Disconnect';
+    keepReading = true;
+    readLoop();
+  }
+
+  async function readLoop() {
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (port && port.readable && keepReading) {
+      reader = port.readable.getReader();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            handleLine(buf.slice(0, i));
+            buf = buf.slice(i + 1);
+          }
+          if (buf.length > 200) buf = ''; // drop garbage
+        }
+      } catch (e) {
+        // transient read error; loop will retry
+      } finally {
+        reader.releaseLock();
+      }
+    }
+  }
+
+  async function disconnect() {
+    keepReading = false;
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    try { if (port) await port.close(); } catch (e) {}
+    port = null; reader = null;
+    $('status').textContent = 'Not connected';
+    $('connect').textContent = 'Connect Uno';
+  }
+
+  $('connect').addEventListener('click', () => port ? disconnect() : connect());
+
+  if (navigator.serial) {
+    navigator.serial.addEventListener('disconnect', () => {
+      showMsg('Uno unplugged.');
+      disconnect();
+    });
+  }
+
+  // ---------- Demo mode (no hardware needed) ----------
+  let demoTimer = null, demoAngle = 15, demoDir = 1;
+  function startDemo() {
+    if (port) return;
+    initAudio();
+    $('status').textContent = 'Demo running';
+    $('demo').textContent = 'Stop demo';
+    demoTimer = setInterval(() => {
+      demoAngle += demoDir;
+      if (demoAngle >= 165) demoDir = -1;
+      if (demoAngle <= 15) demoDir = 1;
+      angle = demoAngle;
+      distance = (demoAngle > 95 && demoAngle < 125) ? 24 :
+                 (demoAngle > 40 && demoAngle < 52) ? 14 : -1;
+      if (distance > 0) { detections[angle] = { d: distance, t: performance.now() }; beep(); }
+    }, 35);
+  }
+  function stopDemo() {
+    if (!demoTimer) return;
+    clearInterval(demoTimer); demoTimer = null;
+    $('demo').textContent = 'Demo';
+    if (!port) $('status').textContent = 'Not connected';
+  }
+  $('demo').addEventListener('click', () => demoTimer ? stopDemo() : startDemo());
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
